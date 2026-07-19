@@ -7,6 +7,10 @@
  *   --automation
  *   --automation-port=17834
  *
+ * Quiet / unattended (still needs a real display — not true headless):
+ *   RECORDLY_AUTOMATION_QUIET=1
+ *   --automation-quiet
+ *
  * Optional auth (recommended for multi-user machines):
  *   RECORDLY_AUTOMATION_TOKEN=<secret>
  *   --automation-token=<secret>
@@ -20,6 +24,11 @@ export type AutomationConfig = {
 	host: string;
 	port: number;
 	token: string | null;
+	/**
+	 * Keep HUD/editor windows loaded but hidden so agents don't fight UI chrome.
+	 * Requires a real desktop session (OS capture + GPU export still need it).
+	 */
+	quiet: boolean;
 };
 
 function readArgValue(argv: string[], names: string[]): string | null {
@@ -63,6 +72,13 @@ export function resolveAutomationConfig(
 
 	const enabled = envEnabled || argEnabled;
 
+	const quietRequested =
+		env.RECORDLY_AUTOMATION_QUIET === "1" ||
+		env.RECORDLY_AUTOMATION_QUIET === "true" ||
+		hasFlag(argv, ["--automation-quiet", "--quiet-automation"]);
+	// Quiet only applies when automation is on (never hide UI for normal interactive use).
+	const quiet = enabled && quietRequested;
+
 	let port = DEFAULT_AUTOMATION_PORT;
 	if (Number.isFinite(portFromArgNum) && portFromArgNum > 0 && portFromArgNum < 65536) {
 		port = portFromArgNum;
@@ -75,5 +91,6 @@ export function resolveAutomationConfig(
 		host: AUTOMATION_HOST,
 		port,
 		token,
+		quiet,
 	};
 }

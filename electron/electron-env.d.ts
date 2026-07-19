@@ -602,6 +602,12 @@ interface Window {
 			message?: string;
 			outputPath?: string | null;
 		}) => Promise<{ success: boolean; state?: unknown }>;
+		reportAutomationMediaState: (state: {
+			ready: boolean;
+			path?: string | null;
+			kind?: "video" | "project" | null;
+			error?: string | null;
+		}) => Promise<{ success: boolean; state?: unknown }>;
 		onRecordingStateChanged: (
 			callback: (state: { recording: boolean; sourceName: string }) => void,
 		) => () => void;

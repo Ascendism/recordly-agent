@@ -61,10 +61,12 @@ import {
 	showUpdateToastWindow,
 } from "./windows";
 import { resolveAutomationConfig } from "./automation/config";
+import { isAutomationQuiet, shouldShowAutomationWindow } from "./automation/quiet";
 import {
 	startAutomationServer,
 	stopAutomationServer,
 	type AutomationExportState,
+	type AutomationMediaState,
 	type AutomationRecordingState,
 } from "./automation/server";
 import type { AutomationEditorCommand } from "./automation/style";
@@ -79,6 +81,12 @@ let automationRecordingState: AutomationRecordingState = {
 };
 let automationExportState: AutomationExportState = {
 	phase: "idle",
+	updatedAtMs: Date.now(),
+};
+let automationMediaState: AutomationMediaState = {
+	ready: false,
+	path: null,
+	kind: null,
 	updatedAtMs: Date.now(),
 };
 
@@ -116,6 +124,26 @@ ipcMain.handle(
 			updatedAtMs: Date.now(),
 		};
 		return { success: true, state: automationExportState };
+	},
+);
+
+ipcMain.handle(
+	"automation-media-state",
+	(
+		_event,
+		next: Partial<AutomationMediaState> & {
+			ready?: boolean;
+			path?: string | null;
+			kind?: "video" | "project" | null;
+			error?: string | null;
+		},
+	) => {
+		automationMediaState = {
+			...automationMediaState,
+			...next,
+			updatedAtMs: Date.now(),
+		};
+		return { success: true, state: automationMediaState };
 	},
 );
 
@@ -264,6 +292,11 @@ function restoreWindowSafely(window: BrowserWindow | null) {
 		return;
 	}
 
+	// Quiet automation: never pop windows after stop-record / tray actions.
+	if (!shouldShowAutomationWindow()) {
+		return;
+	}
+
 	if (!isEditorWindow(window) && process.platform === "win32") {
 		showHudOverlayFromTray();
 		return;
@@ -279,6 +312,61 @@ function restoreWindowSafely(window: BrowserWindow | null) {
 
 	window.moveTop();
 	window.focus();
+}
+
+/** Ensure editor exists (hidden in quiet mode). Returns when webContents can receive IPC. */
+async function ensureEditorWindowForAutomation(): Promise<BrowserWindow | null> {
+	let editor = getExistingEditorWindow();
+	if (!editor || editor.isDestroyed()) {
+		createEditorWindowWrapper();
+		editor = getExistingEditorWindow();
+	}
+	if (!editor || editor.isDestroyed()) {
+		return null;
+	}
+
+	// Wait for load so automation-editor-command listeners are registered.
+	if (editor.webContents.isLoadingMainFrame()) {
+		await new Promise<void>((resolve) => {
+			const done = () => resolve();
+			editor!.webContents.once("did-finish-load", done);
+			setTimeout(done, 8000);
+		});
+	}
+
+	if (shouldShowAutomationWindow()) {
+		if (editor.isMinimized()) editor.restore();
+		if (!editor.isVisible()) editor.show();
+	}
+
+	return editor;
+}
+
+/** Ensure HUD exists for recording commands (hidden in quiet mode). */
+async function ensureHudForAutomation(): Promise<BrowserWindow | null> {
+	if (!mainWindow || mainWindow.isDestroyed()) {
+		const existingHud = getHudOverlayWindow();
+		if (existingHud && !existingHud.isDestroyed()) {
+			mainWindow = existingHud;
+		} else {
+			createWindow();
+		}
+	}
+	const hud = mainWindow && !mainWindow.isDestroyed() ? mainWindow : getHudOverlayWindow();
+	if (!hud || hud.isDestroyed()) {
+		return null;
+	}
+	if (hud.webContents.isLoadingMainFrame()) {
+		await new Promise<void>((resolve) => {
+			const done = () => resolve();
+			hud.webContents.once("did-finish-load", done);
+			setTimeout(done, 8000);
+		});
+	}
+	if (shouldShowAutomationWindow()) {
+		if (!hud.isVisible()) hud.show();
+	}
+	return hud;
 }
 
 function getExistingEditorWindow(): BrowserWindow | null {
@@ -1115,6 +1203,7 @@ app.whenReady().then(async () => {
 			getConfig: () => automationConfig,
 			getRecordingState: () => automationRecordingState,
 			getExportState: () => automationExportState,
+			getMediaState: () => automationMediaState,
 			setExportState: (next) => {
 				automationExportState = {
 					...automationExportState,
@@ -1122,31 +1211,52 @@ app.whenReady().then(async () => {
 					updatedAtMs: Date.now(),
 				};
 			},
+			setMediaState: (next) => {
+				automationMediaState = {
+					...automationMediaState,
+					...next,
+					updatedAtMs: Date.now(),
+				};
+			},
 			broadcastRecordingCommand: broadcastAutomationRecordingCommand,
 			broadcastEditorCommand: broadcastAutomationEditorCommand,
+			ensureHud: () => ensureHudForAutomation(),
+			ensureEditor: () => ensureEditorWindowForAutomation(),
 			focusHud: () => {
-				const hud = getHudOverlayWindow();
-				if (hud && !hud.isDestroyed()) {
+				void ensureHudForAutomation().then((hud) => {
+					if (!hud || !shouldShowAutomationWindow()) return;
 					if (hud.isMinimized()) hud.restore();
 					hud.show();
-				} else {
-					focusOrCreateMainWindow();
-				}
+				});
 			},
 			focusEditor: () => {
-				const editor = getExistingEditorWindow();
-				if (editor && !editor.isDestroyed()) {
+				void ensureEditorWindowForAutomation().then((editor) => {
+					if (!editor || !shouldShowAutomationWindow()) return;
 					if (editor.isMinimized()) editor.restore();
 					editor.show();
 					editor.focus();
-					return;
+				});
+			},
+			setUiVisible: (visible: boolean) => {
+				for (const window of BrowserWindow.getAllWindows()) {
+					if (window.isDestroyed()) continue;
+					if (visible) {
+						if (window.isMinimized()) window.restore();
+						window.show();
+					} else {
+						window.hide();
+					}
 				}
-				// Best-effort: focus main if editor not created yet
-				focusOrCreateMainWindow();
+				broadcastAutomationEditorCommand({
+					action: visible ? "show-ui" : "hide-ui",
+				});
 			},
 		});
 		if (automationUrl) {
-			console.log(`[automation] Ready at ${automationUrl}`);
+			console.log(
+				`[automation] Ready at ${automationUrl}` +
+					(isAutomationQuiet(automationConfig) ? " (quiet UI)" : ""),
+			);
 		}
 	} catch (error) {
 		console.warn("[automation] Failed to start automation server:", error);

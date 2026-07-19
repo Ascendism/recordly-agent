@@ -26,6 +26,31 @@ RECORDLY_AUTOMATION_TOKEN=dev-only-token
 
 Default: **`http://127.0.0.1:17834`**
 
+### Quiet / unattended UI
+
+```bash
+RECORDLY_AUTOMATION=1
+RECORDLY_AUTOMATION_QUIET=1   # or --automation-quiet
+```
+
+Windows stay **created but hidden**. Recording + export still need a real desktop/GPU session (not true headless). Toggle visibility: `POST /ui/show` | `POST /ui/hide`.
+
+### Unattended polish (ffmpeg → polish → out.mp4)
+
+```http
+POST /export/polish
+{
+  "inputPath": "C:\\takes\\raw.mp4",
+  "outputPath": "C:\\takes\\polished.mp4",
+  "presetName": "promo-dark",
+  "format": "mp4",
+  "quality": "high",
+  "wait": true
+}
+```
+
+Also: `POST /media/open` `{ "path": "…" }` then `POST /export/start`.
+
 ## Auth
 
 If a token is set, send `Authorization: Bearer <token>` or `X-Recordly-Token: <token>`.  
@@ -39,8 +64,19 @@ If a token is set, send `Authorization: Bearer <token>` or `X-Recordly-Token: <t
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/health` | no | Liveness, version, recording, export phase, surfaces |
-| `GET` | `/status` | yes* | Full capture + export + selected source |
+| `GET` | `/health` | no | Liveness, version, recording, export phase, `quiet`, surfaces |
+| `GET` | `/status` | yes* | Full capture + export + media + selected source |
+| `GET` | `/mode` | yes* | `{ quiet, headless: false, … }` |
+| `POST` | `/ui/show` | yes* | Show windows (debug) |
+| `POST` | `/ui/hide` | yes* | Hide windows |
+
+### Media (editor open for polish)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/media` | `{ ready, path, kind, error }` |
+| `POST` | `/media/open` | `{ path, kind?, wait? }` — open video/project |
+| `POST` | `/export/polish` | open + style/preset + export to `outputPath` |
 
 ### Recording (HUD)
 

@@ -51,19 +51,74 @@ export type AutomationExportState = {
 	updatedAtMs: number;
 };
 
+export type AutomationMediaState = {
+	ready: boolean;
+	path: string | null;
+	kind: "video" | "project" | null;
+	error?: string | null;
+	updatedAtMs: number;
+};
+
 export type AutomationDeps = {
 	getConfig: () => AutomationConfig;
 	getRecordingState: () => AutomationRecordingState;
 	getExportState: () => AutomationExportState;
+	getMediaState: () => AutomationMediaState;
 	setExportState: (next: Partial<AutomationExportState>) => void;
+	setMediaState: (next: Partial<AutomationMediaState>) => void;
 	broadcastRecordingCommand: (payload: {
 		action: "start" | "stop" | "toggle";
 		skipCountdown?: boolean;
 	}) => void;
 	broadcastEditorCommand: (payload: AutomationEditorCommand) => void;
+	/** Create/load HUD (hidden when quiet). */
+	ensureHud?: () => Promise<unknown>;
+	/** Create/load editor (hidden when quiet). */
+	ensureEditor?: () => Promise<unknown>;
 	focusHud?: () => void;
 	focusEditor?: () => void;
+	setUiVisible?: (visible: boolean) => void;
 };
+
+function sleep(ms: number) {
+	return new Promise((r) => setTimeout(r, ms));
+}
+
+function guessMediaKind(filePath: string): "video" | "project" {
+	const lower = filePath.toLowerCase();
+	if (lower.endsWith(".recordly") || lower.endsWith(".openscreen") || lower.endsWith(".json")) {
+		return "project";
+	}
+	return "video";
+}
+
+async function waitForMediaReady(
+	deps: AutomationDeps,
+	expectedPath: string | null,
+	timeoutMs = 30_000,
+): Promise<AutomationMediaState> {
+	const start = Date.now();
+	while (Date.now() - start < timeoutMs) {
+		const state = deps.getMediaState();
+		if (state.error) return state;
+		if (state.ready) {
+			if (!expectedPath) return state;
+			const a = (state.path || "").replace(/\\/g, "/").toLowerCase();
+			const b = expectedPath.replace(/\\/g, "/").toLowerCase();
+			if (a === b || a.endsWith(b) || b.endsWith(a)) return state;
+			// ready with some path after open — accept if path set
+			if (state.path) return state;
+		}
+		await sleep(200);
+	}
+	return {
+		ready: false,
+		path: expectedPath,
+		kind: null,
+		error: "media_ready_timeout",
+		updatedAtMs: Date.now(),
+	};
+}
 
 let server: Server | null = null;
 let serverBaseUrl: string | null = null;
@@ -203,16 +258,31 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 		if (method === "GET" && (url.pathname === "/health" || url.pathname === "/")) {
 			const rec = deps.getRecordingState();
 			const exp = deps.getExportState();
+			const media = deps.getMediaState();
 			sendJson(res, 200, {
 				ok: true,
 				service: "recordly-automation",
 				version: app.getVersion(),
 				recording: rec.recording || isNativeCaptureActive(),
 				export: exp.phase,
+				mediaReady: media.ready,
+				quiet: Boolean(config.quiet),
 				editorOpen: editorWindowOpen(),
 				port: config.port,
 				auth_required: Boolean(config.token),
-				surfaces: ["recording", "style", "presets", "export", "webcam"],
+				surfaces: [
+					"recording",
+					"style",
+					"presets",
+					"export",
+					"export-polish",
+					"media",
+					"webcam",
+					"quiet-ui",
+				],
+				note: config.quiet
+					? "Quiet UI: windows stay hidden; still requires a real desktop/GPU session."
+					: undefined,
 			});
 			return;
 		}
@@ -227,6 +297,7 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 			if (method === "GET" && url.pathname === "/status") {
 				const rec = deps.getRecordingState();
 				const exp = deps.getExportState();
+				const media = deps.getMediaState();
 				sendJson(res, 200, {
 					ok: true,
 					recording: rec.recording || isNativeCaptureActive(),
@@ -242,10 +313,38 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					currentVideoPath,
 					nativeCaptureActive: isNativeCaptureActive(),
 					export: exp,
+					media,
+					quiet: Boolean(config.quiet),
 					editorOpen: editorWindowOpen(),
 					updatedAtMs: rec.updatedAtMs,
 					version: app.getVersion(),
 				});
+				return;
+			}
+
+			if (method === "GET" && url.pathname === "/mode") {
+				sendJson(res, 200, {
+					ok: true,
+					quiet: Boolean(config.quiet),
+					enabled: config.enabled,
+					port: config.port,
+					host: config.host,
+					auth_required: Boolean(config.token),
+					headless: false,
+					note: "Not true headless: a display/GPU session is required. quiet=hide windows only.",
+				});
+				return;
+			}
+
+			if (method === "POST" && url.pathname === "/ui/show") {
+				deps.setUiVisible?.(true);
+				sendJson(res, 200, { ok: true, visible: true });
+				return;
+			}
+
+			if (method === "POST" && url.pathname === "/ui/hide") {
+				deps.setUiVisible?.(false);
+				sendJson(res, 200, { ok: true, visible: false });
 				return;
 			}
 
@@ -335,9 +434,10 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					sendJson(res, 200, { ok: true, alreadyRecording: true });
 					return;
 				}
+				await deps.ensureHud?.();
 				deps.focusHud?.();
 				deps.broadcastRecordingCommand({ action: "start", skipCountdown });
-				sendJson(res, 200, { ok: true, started: true, skipCountdown });
+				sendJson(res, 200, { ok: true, started: true, skipCountdown, quiet: config.quiet });
 				return;
 			}
 
@@ -400,6 +500,7 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					preferences = persistEditorPreferencesPatch(flat);
 				}
 				if (apply) {
+					await deps.ensureEditor?.();
 					deps.focusEditor?.();
 					deps.broadcastEditorCommand({
 						action: "apply-style",
@@ -610,6 +711,7 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					outputPath: outputPath ?? null,
 					updatedAtMs: Date.now(),
 				});
+				await deps.ensureEditor?.();
 				deps.focusEditor?.();
 				deps.broadcastEditorCommand({
 					action: "export-start",
@@ -637,6 +739,237 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					updatedAtMs: Date.now(),
 				});
 				sendJson(res, 200, { ok: true, canceled: true });
+				return;
+			}
+
+			// ── Media open (editor polish path) ───────────────────────
+			if (method === "GET" && url.pathname === "/media") {
+				sendJson(res, 200, { ok: true, media: deps.getMediaState() });
+				return;
+			}
+
+			if (method === "POST" && (url.pathname === "/media/open" || url.pathname === "/open")) {
+				const body = await parseJsonBody(req);
+				const filePath =
+					typeof body.path === "string"
+						? body.path.trim()
+						: typeof body.inputPath === "string"
+							? body.inputPath.trim()
+							: "";
+				if (!filePath) {
+					sendJson(res, 400, { ok: false, error: "path_required" });
+					return;
+				}
+				const kindRaw = typeof body.kind === "string" ? body.kind : "auto";
+				const kind =
+					kindRaw === "video" || kindRaw === "project"
+						? kindRaw
+						: guessMediaKind(filePath);
+
+				deps.setMediaState({
+					ready: false,
+					path: filePath,
+					kind,
+					error: null,
+					updatedAtMs: Date.now(),
+				});
+				await deps.ensureEditor?.();
+				deps.focusEditor?.();
+				deps.broadcastEditorCommand({
+					action: "open-media",
+					path: filePath,
+					kind,
+				});
+
+				const wait = body.wait !== false;
+				if (!wait) {
+					sendJson(res, 200, {
+						ok: true,
+						queued: true,
+						path: filePath,
+						kind,
+					});
+					return;
+				}
+
+				const timeoutMs =
+					typeof body.timeoutMs === "number" && body.timeoutMs > 0
+						? body.timeoutMs
+						: 30_000;
+				const media = await waitForMediaReady(deps, filePath, timeoutMs);
+				sendJson(res, media.ready ? 200 : 504, {
+					ok: media.ready,
+					media,
+					path: filePath,
+					kind,
+				});
+				return;
+			}
+
+			/**
+			 * Unattended polish pipeline:
+			 * open input → optional preset/style → export to outputPath.
+			 * Ideal after external capture (ffmpeg) or a prior /recording/stop take.
+			 */
+			if (
+				method === "POST" &&
+				(url.pathname === "/export/polish" || url.pathname === "/polish")
+			) {
+				const body = await parseJsonBody(req);
+				const inputPath =
+					typeof body.inputPath === "string"
+						? body.inputPath.trim()
+						: typeof body.path === "string"
+							? body.path.trim()
+							: "";
+				const outputPath =
+					typeof body.outputPath === "string" ? body.outputPath.trim() : "";
+				if (!inputPath) {
+					sendJson(res, 400, { ok: false, error: "inputPath_required" });
+					return;
+				}
+				if (!outputPath) {
+					sendJson(res, 400, {
+						ok: false,
+						error: "outputPath_required",
+						note: "Polish export requires outputPath to skip the save dialog.",
+					});
+					return;
+				}
+
+				const kind =
+					body.kind === "video" || body.kind === "project"
+						? body.kind
+						: guessMediaKind(inputPath);
+
+				deps.setMediaState({
+					ready: false,
+					path: inputPath,
+					kind,
+					error: null,
+					updatedAtMs: Date.now(),
+				});
+				deps.setExportState({
+					phase: "running",
+					message: "polish_open",
+					outputPath,
+					updatedAtMs: Date.now(),
+				});
+
+				await deps.ensureEditor?.();
+				deps.focusEditor?.();
+				deps.broadcastEditorCommand({
+					action: "open-media",
+					path: inputPath,
+					kind,
+				});
+
+				const openTimeout =
+					typeof body.openTimeoutMs === "number" && body.openTimeoutMs > 0
+						? body.openTimeoutMs
+						: 45_000;
+				const media = await waitForMediaReady(deps, inputPath, openTimeout);
+				if (!media.ready) {
+					deps.setExportState({
+						phase: "error",
+						message: media.error || "media_not_ready",
+						outputPath,
+						updatedAtMs: Date.now(),
+					});
+					sendJson(res, 504, {
+						ok: false,
+						error: "media_not_ready",
+						media,
+					});
+					return;
+				}
+
+				// Style / preset after media is loaded
+				const presetName =
+					typeof body.presetName === "string" ? body.presetName.trim() : "";
+				const presetId = typeof body.presetId === "string" ? body.presetId.trim() : "";
+				if (presetId || presetName) {
+					deps.broadcastEditorCommand({
+						action: "apply-preset",
+						presetId: presetId || undefined,
+						presetName: presetName || undefined,
+					});
+					await sleep(150);
+				} else if (body.style && typeof body.style === "object") {
+					const flat = styleInputToFlatPatch(body.style as StylePatchInput);
+					if (Object.keys(flat).length > 0) {
+						if (body.persistStyle !== false) {
+							persistEditorPreferencesPatch(flat);
+						}
+						deps.broadcastEditorCommand({
+							action: "apply-style",
+							patch: flat,
+							persist: body.persistStyle !== false,
+						});
+						await sleep(150);
+					}
+				}
+
+				const exportSettings = exportSettingsToFlatPatch(
+					body as ExportSettingsPatch,
+				);
+				if (Object.keys(exportSettings).length > 0) {
+					persistEditorPreferencesPatch(exportSettings);
+				}
+
+				// Brief settle so video element is ready for exporter
+				await sleep(typeof body.settleMs === "number" ? body.settleMs : 800);
+
+				deps.setExportState({
+					phase: "running",
+					message: "polish_export",
+					outputPath,
+					updatedAtMs: Date.now(),
+				});
+				deps.broadcastEditorCommand({
+					action: "export-start",
+					settings: body as ExportSettingsPatch,
+					outputPath,
+				});
+
+				const waitExport = body.wait === true;
+				if (!waitExport) {
+					sendJson(res, 200, {
+						ok: true,
+						queued: true,
+						inputPath,
+						outputPath,
+						media,
+						note: "Export running; poll GET /export or GET /status",
+					});
+					return;
+				}
+
+				const exportTimeout =
+					typeof body.timeoutMs === "number" && body.timeoutMs > 0
+						? body.timeoutMs
+						: 10 * 60_000;
+				const exportStart = Date.now();
+				let final = deps.getExportState();
+				while (Date.now() - exportStart < exportTimeout) {
+					final = deps.getExportState();
+					if (
+						final.phase === "done" ||
+						final.phase === "error" ||
+						final.phase === "canceled"
+					) {
+						break;
+					}
+					await sleep(400);
+				}
+				const done = final.phase === "done";
+				sendJson(res, done ? 200 : 504, {
+					ok: done,
+					export: final,
+					inputPath,
+					outputPath,
+					media,
+				});
 				return;
 			}
 

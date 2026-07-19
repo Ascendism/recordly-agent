@@ -5542,6 +5542,111 @@ export default function VideoEditor() {
 				}
 				if (action === "export-cancel") {
 					handleCancelExport();
+					return;
+				}
+				if (action === "open-media") {
+					const mediaPath = typeof payload.path === "string" ? payload.path.trim() : "";
+					if (!mediaPath) {
+						void window.electronAPI?.reportAutomationMediaState?.({
+							ready: false,
+							error: "path_required",
+						});
+						return;
+					}
+					void (async () => {
+						try {
+							void window.electronAPI?.reportAutomationMediaState?.({
+								ready: false,
+								path: mediaPath,
+								error: null,
+							});
+							const lower = mediaPath.toLowerCase();
+							const kindHint =
+								payload.kind === "video" || payload.kind === "project"
+									? payload.kind
+									: lower.endsWith(".recordly") ||
+										  lower.endsWith(".openscreen")
+										? "project"
+										: "video";
+
+							if (kindHint === "project") {
+								const projectResult =
+									await window.electronAPI.openProjectFileAtPath(mediaPath);
+								if (!projectResult.success || !projectResult.project) {
+									void window.electronAPI?.reportAutomationMediaState?.({
+										ready: false,
+										path: mediaPath,
+										kind: "project",
+										error:
+											projectResult.error ||
+											projectResult.message ||
+											"project_open_failed",
+									});
+									return;
+								}
+								const restored = await applyLoadedProject(
+									projectResult.project,
+									projectResult.path ?? mediaPath,
+								);
+								if (!restored) {
+									void window.electronAPI?.reportAutomationMediaState?.({
+										ready: false,
+										path: mediaPath,
+										kind: "project",
+										error: "project_apply_failed",
+									});
+									return;
+								}
+								void window.electronAPI?.reportAutomationMediaState?.({
+									ready: true,
+									path: projectResult.path ?? mediaPath,
+									kind: "project",
+									error: null,
+								});
+								return;
+							}
+
+							const sourcePath = fromFileUrl(mediaPath);
+							const sourceVideoUrl = await resolveVideoUrl(sourcePath);
+							try {
+								videoPlaybackRef.current?.pause();
+							} catch {
+								/* ignore */
+							}
+							setIsPlaying(false);
+							setCurrentTime(0);
+							setDuration(0);
+							setVideoSourcePath(sourcePath);
+							setVideoPath(sourceVideoUrl);
+							setCurrentProjectPath(null);
+							setLastSavedSnapshot(null);
+							resetSourceScopedEditorState();
+							pendingFreshRecordingAutoZoomPathRef.current =
+								autoApplyFreshRecordingAutoZooms ? sourceVideoUrl : null;
+							await window.electronAPI.setCurrentVideoPath(sourcePath, {
+								preserveProjectPath: false,
+							});
+							// Wait a beat for the video element to bind
+							await new Promise((r) => setTimeout(r, 400));
+							void window.electronAPI?.reportAutomationMediaState?.({
+								ready: true,
+								path: sourcePath,
+								kind: "video",
+								error: null,
+							});
+						} catch (err) {
+							void window.electronAPI?.reportAutomationMediaState?.({
+								ready: false,
+								path: mediaPath,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						}
+					})();
+					return;
+				}
+				if (action === "show-ui" || action === "hide-ui") {
+					// Window show/hide is handled in main; no editor state change required.
+					return;
 				}
 			} catch (error) {
 				console.error("[automation-editor] command failed", action, error);
@@ -5553,11 +5658,14 @@ export default function VideoEditor() {
 		});
 	}, [
 		applyEditorPresetSnapshot,
+		applyLoadedProject,
+		autoApplyFreshRecordingAutoZooms,
 		handleApplyEditorPreset,
 		handleSaveEditorPreset,
 		handleDeleteEditorPreset,
 		handleStartExportFromDropdown,
 		handleCancelExport,
+		resetSourceScopedEditorState,
 	]);
 
 	// Report export completion/failure to automation API

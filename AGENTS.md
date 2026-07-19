@@ -48,11 +48,18 @@ RECORDLY_AUTOMATION=1
 RECORDLY_AUTOMATION_PORT=17834
 RECORDLY_AUTOMATION_TOKEN=your-secret
 
+# Quiet / unattended UI (recommended for agents)
+# Keeps HUD + editor windows loaded but HIDDEN. Still needs a real desktop/GPU.
+RECORDLY_AUTOMATION_QUIET=1
+
 # Or argv when starting Electron / packaged binary
 --automation
 --automation-port=17834
 --automation-token=your-secret
+--automation-quiet
 ```
+
+**Not true headless:** OS screen capture and GPU export need a logged-in desktop session (physical machine or VM with a display). Quiet mode only avoids visible chrome and focus fights.
 
 **Security:** binds `127.0.0.1` only. Do not reverse-proxy or tunnel this port. Prefer a token on multi-user machines.
 
@@ -231,35 +238,64 @@ Poll `export.phase`: `idle` \| `running` \| `done` \| `error` \| `canceled`.
 
 ## 5. Recommended agent workflows
 
-### A) Fully automated promo take
+### A) Fully automated promo take (quiet UI)
 
-1. `waitForReady`
-2. `applyPreset({ name })` **or** `applyStyle(patch)`
-3. Ensure the product under test is visible on the selected display
+```bash
+RECORDLY_AUTOMATION=1 RECORDLY_AUTOMATION_QUIET=1 npm run dev
+```
+
+1. `waitForReady` (check `quiet: true` on `/health`)
+2. `applyPreset({ name })` **or** `applyStyle(patch)` (persists for new takes)
+3. Product under test visible on the selected display
 4. `startRecording` → automate UI → `stopRecording`
-5. Wait ~1s for editor handoff / finalize
-6. Optional `setWebcam({ sourcePath })`
-7. `exportStart({ outputPath, quality: "high" })` → `waitForExport`
+5. Optional `setWebcam({ sourcePath })`
+6. `exportStart({ outputPath, quality: "high" })` → `waitForExport`
 
-### B) Human polish, agent capture only
+### B) Capture elsewhere, polish unattended (best CI-adjacent path)
 
-1. Human sets style/preset in GUI  
-2. Agent only uses recording endpoints + optional export
+External tool (ffmpeg, Playwright record, etc.) writes `raw.mp4`, then:
 
-### C) Capture elsewhere, polish here
+```js
+await api.exportPolish({
+  inputPath: "C:\\\\takes\\\\raw.mp4",
+  outputPath: "C:\\\\takes\\\\polished.mp4",
+  presetName: "promo-dark", // or style: { background: { kind: "color", value: "#0b1220" } }
+  format: "mp4",
+  quality: "high",
+  wait: true, // poll until done
+});
+```
 
-1. Agent/ffmpeg writes an MP4  
-2. Open file in the app (GUI or existing open-path argv)  
-3. Agent applies preset + export via API  
+Or CLI:
+
+```bash
+node scripts/automation-ctl.mjs polish --input C:\takes\raw.mp4 --out C:\takes\out.mp4 --preset promo-dark --wait
+```
+
+This opens media in a **hidden** editor (quiet mode), applies look, exports to `outputPath` (no save dialog).
+
+### C) Open media only
+
+```bash
+node scripts/automation-ctl.mjs open --path C:\takes\raw.mp4
+# then style / export-start as needed
+```
+
+### D) Reveal UI when debugging
+
+```bash
+node scripts/automation-ctl.mjs ui-show
+node scripts/automation-ctl.mjs ui-hide
+```
 
 ---
 
 ## 6. What agents should NOT do
 
 - Assume automation is on without probing `/health`
+- Expect **true headless** (no display) for record or export — use quiet mode on a real desktop/VM instead
 - Bind or document LAN exposure of the automation port
 - Depend on the marketplace website (local extensions work offline; Browse may fail on SSL)
-- Expect headless Linux CI without a display / capture permissions
 - Ship redistributed binaries under the name **“Recordly”** without reading AGPL branding rules in `LICENSE.md` / `FORK.md`
 
 ---

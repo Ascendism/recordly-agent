@@ -107,6 +107,39 @@ const map = {
 		return request("POST", "/export/start", body);
 	},
 	"export-cancel": () => request("POST", "/export/cancel"),
+	mode: () => request("GET", "/mode"),
+	"ui-show": () => request("POST", "/ui/show"),
+	"ui-hide": () => request("POST", "/ui/hide"),
+	media: () => request("GET", "/media"),
+	open: async () => {
+		const p = arg("--path") || arg("--input");
+		if (!p) {
+			console.error("Usage: open --path <video-or-project>");
+			process.exit(2);
+		}
+		return request("POST", "/media/open", {
+			path: p,
+			kind: arg("--kind") || "auto",
+			wait: !flag("--no-wait"),
+		});
+	},
+	polish: async () => {
+		const inputPath = arg("--input") || arg("--path");
+		const outputPath = arg("--out") || arg("--output");
+		if (!inputPath || !outputPath) {
+			console.error("Usage: polish --input <in.mp4> --out <out.mp4> [--preset name]");
+			process.exit(2);
+		}
+		return request("POST", "/export/polish", {
+			inputPath,
+			outputPath,
+			presetName: arg("--preset") || undefined,
+			format: arg("--format") || "mp4",
+			quality: arg("--quality") || "high",
+			encodingMode: arg("--encoding") || "balanced",
+			wait: flag("--wait"),
+		});
+	},
 };
 
 const run = map[cmd];

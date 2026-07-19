@@ -166,6 +166,48 @@ export function createClient(opts = {}) {
 			return request("POST", "/export/cancel");
 		},
 
+		mode() {
+			return request("GET", "/mode");
+		},
+		showUi() {
+			return request("POST", "/ui/show");
+		},
+		hideUi() {
+			return request("POST", "/ui/hide");
+		},
+		mediaStatus() {
+			return request("GET", "/media");
+		},
+		/**
+		 * Open a video or .recordly project in the editor (for polish/export).
+		 * @param {string| { path: string, kind?: string, wait?: boolean, timeoutMs?: number }} pathOrOpts
+		 */
+		openMedia(pathOrOpts) {
+			const body =
+				typeof pathOrOpts === "string"
+					? { path: pathOrOpts, wait: true }
+					: { wait: true, ...pathOrOpts };
+			return request("POST", "/media/open", { body });
+		},
+		/**
+		 * Open input → optional preset/style → export to outputPath (unattended polish).
+		 * @param {{
+		 *   inputPath: string,
+		 *   outputPath: string,
+		 *   presetName?: string,
+		 *   presetId?: string,
+		 *   style?: Record<string, unknown>,
+		 *   format?: string,
+		 *   quality?: string,
+		 *   encodingMode?: string,
+		 *   wait?: boolean,
+		 *   timeoutMs?: number,
+		 * }} body
+		 */
+		exportPolish(body) {
+			return request("POST", "/export/polish", { body });
+		},
+
 		/**
 		 * Poll /health until ok or timeout.
 		 * @param {{ timeoutMs?: number, intervalMs?: number }} [o]

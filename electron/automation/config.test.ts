@@ -69,4 +69,30 @@ describe("resolveAutomationConfig", () => {
 		const cfg = resolveAutomationConfig({ RECORDLY_AUTOMATION: "1" }, ["electron", "."]);
 		expect(cfg.host).toBe("127.0.0.1");
 	});
+
+	it("quiet is off unless automation is on", () => {
+		const alone = resolveAutomationConfig({ RECORDLY_AUTOMATION_QUIET: "1" }, [
+			"electron",
+			".",
+		]);
+		expect(alone.enabled).toBe(false);
+		expect(alone.quiet).toBe(false);
+
+		const both = resolveAutomationConfig(
+			{ RECORDLY_AUTOMATION: "1", RECORDLY_AUTOMATION_QUIET: "1" },
+			["electron", "."],
+		);
+		expect(both.enabled).toBe(true);
+		expect(both.quiet).toBe(true);
+	});
+
+	it("enables quiet via --automation-quiet", () => {
+		const cfg = resolveAutomationConfig({}, [
+			"electron",
+			".",
+			"--automation",
+			"--automation-quiet",
+		]);
+		expect(cfg.quiet).toBe(true);
+	});
 });

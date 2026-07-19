@@ -199,6 +199,18 @@ export type AutomationEditorCommand =
 	  }
 	| {
 			action: "export-cancel";
+	  }
+	| {
+			/** Load a video or .recordly project into the editor (for polish/export). */
+			action: "open-media";
+			path: string;
+			kind?: "auto" | "video" | "project";
+	  }
+	| {
+			action: "show-ui";
+	  }
+	| {
+			action: "hide-ui";
 	  };
 
 /** Flat patch applied to editor preferences / applyEditorPresetSnapshot merge. */

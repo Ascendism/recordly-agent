@@ -11,6 +11,7 @@ import {
 	shouldExpandHudOverlayFallback,
 } from "./hudOverlayBounds";
 import { getPackagedRendererBaseUrl } from "./rendererServer";
+import { shouldShowAutomationWindow } from "./automation/quiet";
 
 const electronWindowsDir = path.dirname(fileURLToPath(import.meta.url));
 const nodeRequire = createRequire(import.meta.url);
@@ -485,6 +486,12 @@ export function createHudOverlayWindow(): BrowserWindow {
 		if (hasShownHudWindow || win.isDestroyed()) {
 			return;
 		}
+		// Quiet automation: keep HUD webContents alive but not visible.
+		if (!shouldShowAutomationWindow()) {
+			hasShownHudWindow = true;
+			console.log("[automation-quiet] HUD created hidden (webContents ready for record API)");
+			return;
+		}
 		hasShownHudWindow = true;
 		win.show();
 		win.moveTop();
@@ -889,14 +896,21 @@ export function createEditorWindow(): BrowserWindow {
 
 	win.once("ready-to-show", () => {
 		console.log(`[PERF:MAIN] Editor Window: ready-to-show in ${Date.now() - perfStart}ms`);
-		win.show();
+		if (shouldShowAutomationWindow()) {
+			win.show();
+		} else {
+			console.log(
+				"[automation-quiet] Editor created hidden (webContents ready for style/export API)",
+			);
+		}
 	});
 
 	win.webContents.on("did-finish-load", () => {
 		console.log(`[PERF:MAIN] Editor Window: did-finish-load in ${Date.now() - perfStart}ms`);
 		win?.webContents.send("main-process-message", new Date().toLocaleString());
 		// Fallback for Linux/Wayland where `ready-to-show` may not fire reliably.
-		if (!win.isDestroyed() && !win.isVisible()) {
+		// Quiet mode intentionally leaves the editor hidden.
+		if (!win.isDestroyed() && !win.isVisible() && shouldShowAutomationWindow()) {
 			console.log("[editor-window] forcing show after did-finish-load");
 			win.show();
 		}

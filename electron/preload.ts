@@ -625,6 +625,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	}) => {
 		return ipcRenderer.invoke("automation-export-state", state);
 	},
+	reportAutomationMediaState: (state: {
+		ready: boolean;
+		path?: string | null;
+		kind?: "video" | "project" | null;
+		error?: string | null;
+	}) => {
+		return ipcRenderer.invoke("automation-media-state", state);
+	},
 	onRecordingStateChanged: (
 		callback: (state: { recording: boolean; sourceName: string }) => void,
 	) => {
