@@ -60,9 +60,64 @@ import {
 	setHudOverlayRecordingActive,
 	showUpdateToastWindow,
 } from "./windows";
+import { resolveAutomationConfig } from "./automation/config";
+import {
+	startAutomationServer,
+	stopAutomationServer,
+	type AutomationExportState,
+	type AutomationRecordingState,
+} from "./automation/server";
+import type { AutomationEditorCommand } from "./automation/style";
 
 const electronMainDir = path.dirname(fileURLToPath(import.meta.url));
 const IS_SMOKE_EXPORT = process.env.RECORDLY_SMOKE_EXPORT === "1";
+const automationConfig = resolveAutomationConfig();
+let automationRecordingState: AutomationRecordingState = {
+	recording: false,
+	sourceName: "",
+	updatedAtMs: Date.now(),
+};
+let automationExportState: AutomationExportState = {
+	phase: "idle",
+	updatedAtMs: Date.now(),
+};
+
+function broadcastAutomationRecordingCommand(payload: {
+	action: "start" | "stop" | "toggle";
+	skipCountdown?: boolean;
+}) {
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (!window.isDestroyed()) {
+			window.webContents.send("automation-recording-command", payload);
+		}
+	}
+}
+
+function broadcastAutomationEditorCommand(payload: AutomationEditorCommand) {
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (!window.isDestroyed()) {
+			window.webContents.send("automation-editor-command", payload);
+		}
+	}
+}
+
+// Renderer reports export progress / completion for automation clients.
+ipcMain.handle(
+	"automation-export-state",
+	(
+		_event,
+		next: Partial<AutomationExportState> & {
+			phase?: AutomationExportState["phase"];
+		},
+	) => {
+		automationExportState = {
+			...automationExportState,
+			...next,
+			updatedAtMs: Date.now(),
+		};
+		return { success: true, state: automationExportState };
+	},
+);
 
 function ignoreBrokenConsolePipe(stream: NodeJS.WritableStream | undefined) {
 	stream?.on("error", (error: NodeJS.ErrnoException) => {
@@ -912,6 +967,10 @@ app.on("second-instance", () => {
 	focusOrCreateMainWindow();
 });
 
+app.on("will-quit", () => {
+	void stopAutomationServer();
+});
+
 // Register all IPC handlers when app is ready
 app.whenReady().then(async () => {
 	if (process.platform === "win32") {
@@ -1030,6 +1089,11 @@ app.whenReady().then(async () => {
 		() => sourceSelectorWindow,
 		(recording: boolean, sourceName: string) => {
 			selectedSourceName = sourceName;
+			automationRecordingState = {
+				recording,
+				sourceName,
+				updatedAtMs: Date.now(),
+			};
 			setHudOverlayRecordingActive(recording);
 			if (!tray) createTray();
 			updateTrayMenu(recording);
@@ -1043,6 +1107,50 @@ app.whenReady().then(async () => {
 	);
 
 	registerExtensionIpcHandlers();
+
+	// Opt-in localhost automation API (agent / CI / demo harness control plane).
+	// Off by default — see docs/AUTOMATION.md
+	try {
+		const automationUrl = await startAutomationServer({
+			getConfig: () => automationConfig,
+			getRecordingState: () => automationRecordingState,
+			getExportState: () => automationExportState,
+			setExportState: (next) => {
+				automationExportState = {
+					...automationExportState,
+					...next,
+					updatedAtMs: Date.now(),
+				};
+			},
+			broadcastRecordingCommand: broadcastAutomationRecordingCommand,
+			broadcastEditorCommand: broadcastAutomationEditorCommand,
+			focusHud: () => {
+				const hud = getHudOverlayWindow();
+				if (hud && !hud.isDestroyed()) {
+					if (hud.isMinimized()) hud.restore();
+					hud.show();
+				} else {
+					focusOrCreateMainWindow();
+				}
+			},
+			focusEditor: () => {
+				const editor = getExistingEditorWindow();
+				if (editor && !editor.isDestroyed()) {
+					if (editor.isMinimized()) editor.restore();
+					editor.show();
+					editor.focus();
+					return;
+				}
+				// Best-effort: focus main if editor not created yet
+				focusOrCreateMainWindow();
+			},
+		});
+		if (automationUrl) {
+			console.log(`[automation] Ready at ${automationUrl}`);
+		}
+	} catch (error) {
+		console.warn("[automation] Failed to start automation server:", error);
+	}
 
 	if (IS_SMOKE_EXPORT || process.env.RECORDLY_DEV_OPEN_RECORDING_INPUT) {
 		await logSmokeExportGpuDiagnostics();

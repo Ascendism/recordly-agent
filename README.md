@@ -1,5 +1,12 @@
 Language: EN | [简中](README.zh-CN.md)
 
+> **This repository is an AGPL fork of [Recordly](https://github.com/webadderallorg/Recordly)** with an **opt-in agent automation API** (record, style, presets, export).
+>
+> - **Agents start here:** [`AGENTS.md`](./AGENTS.md)
+> - **API contract:** [`docs/AUTOMATION.md`](./docs/AUTOMATION.md)
+> - **Helpers:** [`agent/client.mjs`](./agent/client.mjs), `npm run automation:ctl`
+> - **License / branding:** [`FORK.md`](./FORK.md) · enable with `RECORDLY_AUTOMATION=1`
+
 <p align="center">
   <img width="220" alt="Recordly Logo" src="https://github.com/user-attachments/assets/414b8838-6731-45d4-a815-6e3c0aa1fe52" />
 </p>

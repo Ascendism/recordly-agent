@@ -2101,6 +2101,49 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		startRecording();
 	};
 
+	// Keep a stable ref so automation IPC can start without stale closures / countdown.
+	const startRecordingRef = useRef(startRecording);
+	startRecordingRef.current = startRecording;
+	const recordingGateRef = useRef({
+		recording,
+		starting,
+		countdownActive,
+		finalizing,
+	});
+	recordingGateRef.current = { recording, starting, countdownActive, finalizing };
+
+	useEffect(() => {
+		if (!window.electronAPI?.onAutomationRecordingCommand) {
+			return;
+		}
+		return window.electronAPI.onAutomationRecordingCommand((payload) => {
+			const action = payload?.action;
+			const gate = recordingGateRef.current;
+			if (action === "stop") {
+				stopRecording.current();
+				return;
+			}
+			if (action === "start") {
+				if (gate.starting || gate.countdownActive || gate.finalizing || gate.recording) {
+					return;
+				}
+				// Automation always skips countdown for deterministic agent timings.
+				void startRecordingRef.current();
+				return;
+			}
+			if (action === "toggle") {
+				if (gate.recording) {
+					stopRecording.current();
+					return;
+				}
+				if (gate.starting || gate.countdownActive || gate.finalizing) {
+					return;
+				}
+				void startRecordingRef.current();
+			}
+		});
+	}, []);
+
 	return {
 		recording,
 		paused,

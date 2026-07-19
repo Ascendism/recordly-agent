@@ -595,6 +595,36 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.on("stop-recording-from-tray", listener);
 		return () => ipcRenderer.removeListener("stop-recording-from-tray", listener);
 	},
+	/** Opt-in automation control plane (see docs/AUTOMATION.md). */
+	onAutomationRecordingCommand: (
+		callback: (payload: {
+			action: "start" | "stop" | "toggle";
+			skipCountdown?: boolean;
+		}) => void,
+	) => {
+		const listener = (
+			_event: Electron.IpcRendererEvent,
+			payload: {
+				action: "start" | "stop" | "toggle";
+				skipCountdown?: boolean;
+			},
+		) => callback(payload);
+		ipcRenderer.on("automation-recording-command", listener);
+		return () => ipcRenderer.removeListener("automation-recording-command", listener);
+	},
+	onAutomationEditorCommand: (callback: (payload: Record<string, unknown>) => void) => {
+		const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown>) =>
+			callback(payload ?? {});
+		ipcRenderer.on("automation-editor-command", listener);
+		return () => ipcRenderer.removeListener("automation-editor-command", listener);
+	},
+	reportAutomationExportState: (state: {
+		phase: "idle" | "running" | "done" | "error" | "canceled";
+		message?: string;
+		outputPath?: string | null;
+	}) => {
+		return ipcRenderer.invoke("automation-export-state", state);
+	},
 	onRecordingStateChanged: (
 		callback: (state: { recording: boolean; sourceName: string }) => void,
 	) => {

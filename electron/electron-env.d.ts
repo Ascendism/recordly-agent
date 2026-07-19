@@ -588,6 +588,20 @@ interface Window {
 			error?: string;
 		}>;
 		onStopRecordingFromTray: (callback: () => void) => () => void;
+		onAutomationRecordingCommand: (
+			callback: (payload: {
+				action: "start" | "stop" | "toggle";
+				skipCountdown?: boolean;
+			}) => void,
+		) => () => void;
+		onAutomationEditorCommand: (
+			callback: (payload: Record<string, unknown>) => void,
+		) => () => void;
+		reportAutomationExportState: (state: {
+			phase: "idle" | "running" | "done" | "error" | "canceled";
+			message?: string;
+			outputPath?: string | null;
+		}) => Promise<{ success: boolean; state?: unknown }>;
 		onRecordingStateChanged: (
 			callback: (state: { recording: boolean; sourceName: string }) => void,
 		) => () => void;

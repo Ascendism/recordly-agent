@@ -1,0 +1,34 @@
+{
+  "name": "example-promo-dark",
+  "description": "Sample agent style patch — apply via POST /style or save as a named Preset in the GUI then POST /presets/apply",
+  "background": {
+    "kind": "color",
+    "value": "#0b1220"
+  },
+  "shadowIntensity": 0.6,
+  "backgroundBlur": 0,
+  "borderRadius": 28,
+  "padding": 56,
+  "cursor": {
+    "show": true,
+    "style": "tahoe",
+    "size": 3.2,
+    "smoothing": 0.7,
+    "sway": 0.35,
+    "clickEffect": "ripple",
+    "clickEffectColor": "#2563EB"
+  },
+  "frame": null,
+  "aspectRatio": "16:9",
+  "export": {
+    "format": "mp4",
+    "quality": "high",
+    "encodingMode": "balanced"
+  },
+  "webcam": {
+    "enabled": false,
+    "positionPreset": "bottom-right",
+    "size": 36,
+    "reactToZoom": true
+  }
+}

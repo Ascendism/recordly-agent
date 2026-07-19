@@ -702,6 +702,9 @@ export default function VideoEditor() {
 	const editorHistoryRef = useRef(createEditorHistoryStack());
 	const applyingHistoryRef = useRef(false);
 	const pendingExportSaveRef = useRef<PendingExportSave | null>(null);
+	/** When set by automation API, export saves here and skips the OS dialog. */
+	const automationExportOutputPathRef = useRef<string | null>(null);
+	const currentPresetSnapshotRef = useRef<EditorPresetSnapshot | null>(null);
 	const pendingTelemetryRetryTimeoutRef = useRef<number | null>(null);
 	const pendingFreshRecordingAutoSuggestTimeoutRef = useRef<number | null>(null);
 	const pendingFreshRecordingAutoSuggestTelemetryCountRef = useRef(0);
@@ -877,6 +880,7 @@ export default function VideoEditor() {
 		() => captureEditorPresetSnapshot(),
 		[captureEditorPresetSnapshot],
 	);
+	currentPresetSnapshotRef.current = currentPresetSnapshot;
 	const currentPresetSignature = useMemo(
 		() => serializeEditorPresetSnapshot(currentPresetSnapshot),
 		[currentPresetSnapshot],
@@ -4923,6 +4927,11 @@ export default function VideoEditor() {
 						};
 						let pendingOnCancel: PendingExportSave;
 
+						const forcedOutputPath =
+							(smokeExportConfig.enabled && smokeExportConfig.outputPath
+								? smokeExportConfig.outputPath
+								: null) || automationExportOutputPathRef.current;
+
 						if (result.tempFilePath) {
 							// Preferred path: main process already holds the finished MP4 on
 							// disk, so we just ask it to move the temp file into place. This
@@ -4930,10 +4939,7 @@ export default function VideoEditor() {
 							saveResult = await window.electronAPI.finalizeExportedVideo({
 								tempPath: result.tempFilePath,
 								fileName,
-								outputPath:
-									smokeExportConfig.enabled && smokeExportConfig.outputPath
-										? smokeExportConfig.outputPath
-										: null,
+								outputPath: forcedOutputPath,
 								captionSidecar: sidecarForThisExport,
 							});
 							pendingOnCancel = {
@@ -4948,7 +4954,7 @@ export default function VideoEditor() {
 							const blobSave = await saveBlobExport(
 								result.blob,
 								fileName,
-								smokeExportConfig.enabled ? smokeExportConfig.outputPath : null,
+								forcedOutputPath,
 								sidecarForThisExport,
 							);
 							saveResult = blobSave.saveResult;
@@ -5361,8 +5367,227 @@ export default function VideoEditor() {
 			setExportProgress(null);
 			setExportError(null);
 			setExportedFilePath(undefined);
+			automationExportOutputPathRef.current = null;
+			void window.electronAPI?.reportAutomationExportState?.({
+				phase: "canceled",
+				message: "canceled",
+			});
 		}
 	}, [clearPendingExportSave]);
+
+	// Opt-in localhost automation: style / presets / export (docs/AUTOMATION.md)
+	useEffect(() => {
+		if (!window.electronAPI?.onAutomationEditorCommand) {
+			return;
+		}
+
+		const applyExportSettings = (settings: Record<string, unknown>) => {
+			if (settings.format === "mp4" || settings.format === "gif") {
+				setExportFormat(settings.format);
+			}
+			if (
+				settings.encodingMode === "fast" ||
+				settings.encodingMode === "balanced" ||
+				settings.encodingMode === "quality"
+			) {
+				setExportEncodingMode(settings.encodingMode);
+			}
+			if (
+				settings.quality === "medium" ||
+				settings.quality === "good" ||
+				settings.quality === "high" ||
+				settings.quality === "source"
+			) {
+				setExportQuality(settings.quality);
+			}
+			if (
+				settings.backendPreference === "auto" ||
+				settings.backendPreference === "webcodecs" ||
+				settings.backendPreference === "breeze"
+			) {
+				setExportBackendPreference(settings.backendPreference);
+			}
+			if (settings.pipelineModel === "legacy" || settings.pipelineModel === "modern") {
+				setExportPipelineModel(settings.pipelineModel);
+			}
+			if (typeof settings.mp4FrameRate === "number") {
+				setMp4FrameRate(settings.mp4FrameRate as typeof mp4FrameRate);
+			}
+			if (typeof settings.gifFrameRate === "number") {
+				setGifFrameRate(settings.gifFrameRate as typeof gifFrameRate);
+			}
+			if (typeof settings.gifLoop === "boolean") {
+				setGifLoop(settings.gifLoop);
+			}
+			if (typeof settings.gifSizePreset === "string") {
+				setGifSizePreset(settings.gifSizePreset as typeof gifSizePreset);
+			}
+		};
+
+		const mergeStylePatch = (patch: Record<string, unknown>) => {
+			const base = currentPresetSnapshotRef.current;
+			if (!base) return;
+			const next: EditorPresetSnapshot = {
+				...base,
+				...patch,
+			} as EditorPresetSnapshot;
+			if (patch.webcam && typeof patch.webcam === "object") {
+				next.webcam = {
+					...base.webcam,
+					...(patch.webcam as EditorPresetSnapshot["webcam"]),
+				};
+			}
+			if (patch.padding && typeof patch.padding === "object") {
+				next.padding = {
+					...base.padding,
+					...(patch.padding as EditorPresetSnapshot["padding"]),
+				};
+			}
+			// Strip internal markers
+			delete (next as { _webcamPartial?: boolean })._webcamPartial;
+			applyEditorPresetSnapshot(next);
+			if (patch.exportFormat || patch.exportEncodingMode || patch.exportQuality) {
+				applyExportSettings({
+					format: patch.exportFormat,
+					encodingMode: patch.exportEncodingMode,
+					quality: patch.exportQuality,
+					backendPreference: patch.exportBackendPreference,
+					pipelineModel: patch.exportPipelineModel,
+					mp4FrameRate: patch.mp4FrameRate,
+					gifFrameRate: patch.gifFrameRate,
+					gifLoop: patch.gifLoop,
+					gifSizePreset: patch.gifSizePreset,
+				});
+			}
+			saveEditorPreferences(patch as Partial<EditorPresetSnapshot>);
+		};
+
+		return window.electronAPI.onAutomationEditorCommand((payload) => {
+			const action = typeof payload.action === "string" ? payload.action : "";
+			try {
+				if (action === "apply-style") {
+					const patch =
+						payload.patch && typeof payload.patch === "object"
+							? (payload.patch as Record<string, unknown>)
+							: {};
+					mergeStylePatch(patch);
+					return;
+				}
+				if (action === "apply-preset") {
+					const presetId = typeof payload.presetId === "string" ? payload.presetId : "";
+					const presetName =
+						typeof payload.presetName === "string" ? payload.presetName : "";
+					if (presetId) {
+						handleApplyEditorPreset(presetId);
+					} else if (presetName) {
+						const match = loadEditorPresets().find(
+							(p) => p.name.toLowerCase() === presetName.toLowerCase(),
+						);
+						if (match) handleApplyEditorPreset(match.id);
+					}
+					return;
+				}
+				if (action === "save-preset") {
+					const name = typeof payload.name === "string" ? payload.name : "";
+					if (name) handleSaveEditorPreset(name);
+					return;
+				}
+				if (action === "delete-preset") {
+					const presetId = typeof payload.presetId === "string" ? payload.presetId : "";
+					if (presetId) handleDeleteEditorPreset(presetId);
+					return;
+				}
+				if (action === "export-settings") {
+					const settings =
+						payload.settings && typeof payload.settings === "object"
+							? (payload.settings as Record<string, unknown>)
+							: {};
+					applyExportSettings(settings);
+					if (payload.persist !== false) {
+						saveEditorPreferences({
+							exportFormat: (settings.format as "mp4" | "gif") || undefined,
+							exportEncodingMode:
+								(settings.encodingMode as
+									| "fast"
+									| "balanced"
+									| "quality") || undefined,
+							exportQuality:
+								(settings.quality as "medium" | "good" | "high" | "source") ||
+								undefined,
+						});
+					}
+					return;
+				}
+				if (action === "export-start") {
+					const settings =
+						payload.settings && typeof payload.settings === "object"
+							? (payload.settings as Record<string, unknown>)
+							: null;
+					if (settings) applyExportSettings(settings);
+					const out =
+						typeof payload.outputPath === "string" && payload.outputPath.trim()
+							? payload.outputPath.trim()
+							: null;
+					automationExportOutputPathRef.current = out;
+					void window.electronAPI?.reportAutomationExportState?.({
+						phase: "running",
+						message: "started",
+						outputPath: out,
+					});
+					// Defer so React state from applyExportSettings commits first
+					window.setTimeout(() => {
+						handleStartExportFromDropdown();
+					}, 50);
+					return;
+				}
+				if (action === "export-cancel") {
+					handleCancelExport();
+				}
+			} catch (error) {
+				console.error("[automation-editor] command failed", action, error);
+				void window.electronAPI?.reportAutomationExportState?.({
+					phase: "error",
+					message: error instanceof Error ? error.message : String(error),
+				});
+			}
+		});
+	}, [
+		applyEditorPresetSnapshot,
+		handleApplyEditorPreset,
+		handleSaveEditorPreset,
+		handleDeleteEditorPreset,
+		handleStartExportFromDropdown,
+		handleCancelExport,
+	]);
+
+	// Report export completion/failure to automation API
+	useEffect(() => {
+		if (!window.electronAPI?.reportAutomationExportState) return;
+		if (isExporting) {
+			void window.electronAPI.reportAutomationExportState({
+				phase: "running",
+				message: "exporting",
+				outputPath: automationExportOutputPathRef.current,
+			});
+			return;
+		}
+		if (exportedFilePath) {
+			void window.electronAPI.reportAutomationExportState({
+				phase: "done",
+				message: "saved",
+				outputPath: exportedFilePath,
+			});
+			automationExportOutputPathRef.current = null;
+			return;
+		}
+		if (exportError) {
+			void window.electronAPI.reportAutomationExportState({
+				phase: "error",
+				message: exportError,
+				outputPath: automationExportOutputPathRef.current,
+			});
+		}
+	}, [isExporting, exportedFilePath, exportError]);
 
 	const handleExportDropdownClose = useCallback(() => {
 		clearPendingExportSave();
