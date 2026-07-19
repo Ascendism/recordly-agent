@@ -249,7 +249,11 @@ export function createClient(opts = {}) {
 			let last = null;
 			while (Date.now() - start < timeoutMs) {
 				last = await this.exportStatus();
-				const phase = last.body?.state?.phase || last.body?.phase;
+				const phase =
+					last.body?.state?.phase ||
+					last.body?.exportState?.phase ||
+					last.body?.export?.phase ||
+					last.body?.phase;
 				if (phase === "done" || phase === "error" || phase === "canceled") {
 					return {
 						ok: phase === "done",
@@ -260,7 +264,9 @@ export function createClient(opts = {}) {
 				}
 				// Also accept nested status
 				const rec = await this.status();
-				const p2 = rec.body?.export?.phase;
+				const p2 =
+					rec.body?.exportState?.phase ||
+					rec.body?.export?.phase;
 				if (p2 === "done" || p2 === "error" || p2 === "canceled") {
 					return {
 						ok: p2 === "done",

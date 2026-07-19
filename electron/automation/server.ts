@@ -264,7 +264,8 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 				service: "recordly-automation",
 				version: app.getVersion(),
 				recording: rec.recording || isNativeCaptureActive(),
-				export: exp.phase,
+				exportPhase: exp.phase,
+				exportState: exp,
 				mediaReady: media.ready,
 				quiet: Boolean(config.quiet),
 				editorOpen: editorWindowOpen(),
@@ -312,7 +313,7 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 						: null,
 					currentVideoPath,
 					nativeCaptureActive: isNativeCaptureActive(),
-					export: exp,
+					exportState: exp,
 					media,
 					quiet: Boolean(config.quiet),
 					editorOpen: editorWindowOpen(),
@@ -917,8 +918,8 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					persistEditorPreferencesPatch(exportSettings);
 				}
 
-				// Brief settle so video element is ready for exporter
-				await sleep(typeof body.settleMs === "number" ? body.settleMs : 800);
+				// Settle so the video element has dimensions/frames for the exporter.
+				await sleep(typeof body.settleMs === "number" ? body.settleMs : 1500);
 
 				deps.setExportState({
 					phase: "running",
@@ -932,6 +933,8 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 					outputPath,
 				});
 
+				// Default: return immediately and let clients poll GET /export.
+				// Pass wait=true only when the client sets a long HTTP timeout.
 				const waitExport = body.wait === true;
 				if (!waitExport) {
 					sendJson(res, 200, {
@@ -965,7 +968,7 @@ export async function startAutomationServer(deps: AutomationDeps): Promise<strin
 				const done = final.phase === "done";
 				sendJson(res, done ? 200 : 504, {
 					ok: done,
-					export: final,
+					exportState: final,
 					inputPath,
 					outputPath,
 					media,

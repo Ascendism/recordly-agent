@@ -633,6 +633,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	}) => {
 		return ipcRenderer.invoke("automation-media-state", state);
 	},
+	reportAutomationEditorReady: () => {
+		return ipcRenderer.invoke("automation-editor-ready");
+	},
+	pullAutomationEditorCommands: () => {
+		return ipcRenderer.invoke("automation-pull-editor-commands") as Promise<{
+			success: boolean;
+			commands: Array<Record<string, unknown>>;
+		}>;
+	},
 	onRecordingStateChanged: (
 		callback: (state: { recording: boolean; sourceName: string }) => void,
 	) => {

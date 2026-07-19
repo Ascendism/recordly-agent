@@ -13,13 +13,28 @@ import { readFileSync, writeFileSync } from "node:fs";
 export const EDITOR_PREFERENCES_KEY = "recordly.editor.preferences";
 export const EDITOR_PRESETS_KEY = "recordly.editor.presets";
 
-/** Lazy so pure style tests do not require Electron app.getPath(). */
+/**
+ * Resolve app-settings.json without importing ipc/constants at module load
+ * (avoids Electron app.getPath during unit tests). Uses electron.app when available.
+ */
 function getAppSettingsFilePath(): string {
-	// eslint-disable-next-line @typescript-eslint/no-require-imports
-	const { APP_SETTINGS_FILE } = require("../ipc/constants") as {
-		APP_SETTINGS_FILE: string;
-	};
-	return APP_SETTINGS_FILE;
+	try {
+		// Dynamic import of electron keeps vitest pure-node happy when unused paths run.
+		// In the packaged main bundle `electron` is externalized and this resolves at runtime.
+		// eslint-disable-next-line @typescript-eslint/no-require-imports
+		const { app } = require("electron") as typeof import("electron");
+		if (app?.getPath) {
+			return path.join(app.getPath("userData"), "app-settings.json");
+		}
+	} catch {
+		/* unit tests / non-electron */
+	}
+	const fallbackRoot =
+		process.env.APPDATA ||
+		process.env.HOME ||
+		process.env.USERPROFILE ||
+		process.cwd();
+	return path.join(fallbackRoot, "Recordly-dev", "app-settings.json");
 }
 
 function parseJsonWithByteOrderMark<T>(content: string): T | null {

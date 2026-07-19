@@ -704,6 +704,10 @@ export default function VideoEditor() {
 	const pendingExportSaveRef = useRef<PendingExportSave | null>(null);
 	/** When set by automation API, export saves here and skips the OS dialog. */
 	const automationExportOutputPathRef = useRef<string | null>(null);
+	/** When automation opens media, skip/ignore late bootstrap "no video" errors. */
+	const automationMediaPathRef = useRef<string | null>(null);
+	const isPreviewReadyRef = useRef(false);
+	isPreviewReadyRef.current = isPreviewReady;
 	const currentPresetSnapshotRef = useRef<EditorPresetSnapshot | null>(null);
 	const pendingTelemetryRetryTimeoutRef = useRef<number | null>(null);
 	const pendingFreshRecordingAutoSuggestTimeoutRef = useRef<number | null>(null);
@@ -2545,13 +2549,18 @@ export default function VideoEditor() {
 						sourcePath: null,
 						timeOffsetMs: DEFAULT_WEBCAM_TIME_OFFSET_MS,
 					}));
-				} else {
+				} else if (!automationMediaPathRef.current) {
 					setError("No video to load. Please record or select a video.");
 				}
 			} catch (err) {
-				setError("Error loading video: " + String(err));
+				if (!automationMediaPathRef.current) {
+					setError("Error loading video: " + String(err));
+				}
 			} finally {
-				setLoading(false);
+				// Don't clobber an automation open that already cleared the loading gate.
+				if (!automationMediaPathRef.current) {
+					setLoading(false);
+				}
 			}
 		}
 
@@ -5313,10 +5322,20 @@ export default function VideoEditor() {
 		const video = videoPlaybackRef.current?.video;
 		if (!videoPath) {
 			toast.error("No video loaded");
+			void window.electronAPI?.reportAutomationExportState?.({
+				phase: "error",
+				message: "no_video_loaded",
+				outputPath: automationExportOutputPathRef.current,
+			});
 			return;
 		}
 		if (!video) {
 			toast.error("Video not ready");
+			void window.electronAPI?.reportAutomationExportState?.({
+				phase: "error",
+				message: "video_element_not_ready",
+				outputPath: automationExportOutputPathRef.current,
+			});
 			return;
 		}
 
@@ -5462,7 +5481,9 @@ export default function VideoEditor() {
 			saveEditorPreferences(patch as Partial<EditorPresetSnapshot>);
 		};
 
-		return window.electronAPI.onAutomationEditorCommand((payload) => {
+		const automationReadyOnceRef = { current: false };
+
+		const unsubscribe = window.electronAPI.onAutomationEditorCommand((payload) => {
 			const action = typeof payload.action === "string" ? payload.action : "";
 			try {
 				if (action === "apply-style") {
@@ -5534,10 +5555,22 @@ export default function VideoEditor() {
 						message: "started",
 						outputPath: out,
 					});
-					// Defer so React state from applyExportSettings commits first
-					window.setTimeout(() => {
+					// Wait for preview-ready (VideoPlayback onPreviewReadyChange).
+					void (async () => {
+						for (let attempt = 0; attempt < 150; attempt += 1) {
+							const videoEl = videoPlaybackRef.current?.video;
+							if (
+								isPreviewReadyRef.current &&
+								videoEl &&
+								videoEl.readyState >= 2 &&
+								videoEl.videoWidth > 0
+							) {
+								break;
+							}
+							await new Promise((r) => setTimeout(r, 100));
+						}
 						handleStartExportFromDropdown();
-					}, 50);
+					})();
 					return;
 				}
 				if (action === "export-cancel") {
@@ -5616,6 +5649,11 @@ export default function VideoEditor() {
 							setIsPlaying(false);
 							setCurrentTime(0);
 							setDuration(0);
+							// Clear bootstrap "no video" error so the main editor tree mounts.
+							automationMediaPathRef.current = sourcePath;
+							setError(null);
+							setLoading(false);
+							setIsPreviewReady(false);
 							setVideoSourcePath(sourcePath);
 							setVideoPath(sourceVideoUrl);
 							setCurrentProjectPath(null);
@@ -5626,13 +5664,46 @@ export default function VideoEditor() {
 							await window.electronAPI.setCurrentVideoPath(sourcePath, {
 								preserveProjectPath: false,
 							});
-							// Wait a beat for the video element to bind
-							await new Promise((r) => setTimeout(r, 400));
+							// Wait until HTML video has frames (Pixi preview-ready can lag).
+							for (let attempt = 0; attempt < 200; attempt += 1) {
+								const videoEl = videoPlaybackRef.current?.video;
+								if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+									break;
+								}
+								// Prefer full preview-ready when available.
+								if (
+									isPreviewReadyRef.current &&
+									videoEl &&
+									videoEl.videoWidth > 0
+								) {
+									break;
+								}
+								await new Promise((r) => setTimeout(r, 100));
+							}
+							const videoEl = videoPlaybackRef.current?.video;
+							const htmlVideoReady = Boolean(
+								videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0,
+							);
+							const previewReady = Boolean(
+								htmlVideoReady ||
+									(isPreviewReadyRef.current && videoEl && videoEl.videoWidth > 0),
+							);
+							if (!previewReady) {
+								console.warn(
+									"[automation-editor] preview not ready after open-media wait",
+									{
+										isPreviewReady: isPreviewReadyRef.current,
+										hasVideo: Boolean(videoEl),
+										readyState: videoEl?.readyState,
+										width: videoEl?.videoWidth,
+									},
+								);
+							}
 							void window.electronAPI?.reportAutomationMediaState?.({
-								ready: true,
+								ready: previewReady,
 								path: sourcePath,
 								kind: "video",
-								error: null,
+								error: previewReady ? null : "preview_not_ready",
 							});
 						} catch (err) {
 							void window.electronAPI?.reportAutomationMediaState?.({
@@ -5656,6 +5727,16 @@ export default function VideoEditor() {
 				});
 			}
 		});
+
+		// Once per mount: drain queued commands after listener is attached.
+		if (!automationReadyOnceRef.current) {
+			automationReadyOnceRef.current = true;
+			void window.electronAPI.reportAutomationEditorReady?.();
+		}
+
+		return () => {
+			unsubscribe?.();
+		};
 	}, [
 		applyEditorPresetSnapshot,
 		applyLoadedProject,

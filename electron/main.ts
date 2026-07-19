@@ -89,6 +89,11 @@ let automationMediaState: AutomationMediaState = {
 	kind: null,
 	updatedAtMs: Date.now(),
 };
+/** True once VideoEditor has mounted and registered automation handlers. */
+let automationEditorReady = false;
+/** Commands issued before the editor React tree is ready (did-finish-load ≠ mounted). */
+const pendingAutomationEditorCommands: AutomationEditorCommand[] = [];
+const MAX_PENDING_EDITOR_COMMANDS = 48;
 
 function broadcastAutomationRecordingCommand(payload: {
 	action: "start" | "stop" | "toggle";
@@ -101,12 +106,30 @@ function broadcastAutomationRecordingCommand(payload: {
 	}
 }
 
-function broadcastAutomationEditorCommand(payload: AutomationEditorCommand) {
+function sendAutomationEditorCommandToWindows(payload: AutomationEditorCommand) {
 	for (const window of BrowserWindow.getAllWindows()) {
 		if (!window.isDestroyed()) {
 			window.webContents.send("automation-editor-command", payload);
 		}
 	}
+}
+
+function broadcastAutomationEditorCommand(payload: AutomationEditorCommand) {
+	if (!automationEditorReady) {
+		pendingAutomationEditorCommands.push(payload);
+		while (pendingAutomationEditorCommands.length > MAX_PENDING_EDITOR_COMMANDS) {
+			pendingAutomationEditorCommands.shift();
+		}
+		console.log(
+			`[automation] Queued editor command until React ready: ${payload.action} (queue=${pendingAutomationEditorCommands.length})`,
+		);
+		return;
+	}
+	sendAutomationEditorCommandToWindows(payload);
+}
+
+function drainPendingAutomationEditorCommands(): AutomationEditorCommand[] {
+	return pendingAutomationEditorCommands.splice(0, pendingAutomationEditorCommands.length);
 }
 
 // Renderer reports export progress / completion for automation clients.
@@ -146,6 +169,24 @@ ipcMain.handle(
 		return { success: true, state: automationMediaState };
 	},
 );
+
+ipcMain.handle("automation-editor-ready", () => {
+	automationEditorReady = true;
+	const pending = drainPendingAutomationEditorCommands();
+	console.log(`[automation] Editor ready; replaying ${pending.length} queued command(s)`);
+	// Defer so the renderer's onAutomationEditorCommand subscription is attached
+	// (ready is invoked at the end of the same useEffect that registers it).
+	setTimeout(() => {
+		for (const cmd of pending) {
+			sendAutomationEditorCommandToWindows(cmd);
+		}
+	}, 50);
+	return { success: true, replayed: pending.length };
+});
+
+ipcMain.handle("automation-pull-editor-commands", () => {
+	return { success: true, commands: drainPendingAutomationEditorCommands() };
+});
 
 function ignoreBrokenConsolePipe(stream: NodeJS.WritableStream | undefined) {
 	stream?.on("error", (error: NodeJS.ErrnoException) => {
@@ -316,16 +357,24 @@ function restoreWindowSafely(window: BrowserWindow | null) {
 
 /** Ensure editor exists (hidden in quiet mode). Returns when webContents can receive IPC. */
 async function ensureEditorWindowForAutomation(): Promise<BrowserWindow | null> {
+	const wasReady = automationEditorReady;
 	let editor = getExistingEditorWindow();
 	if (!editor || editor.isDestroyed()) {
+		automationEditorReady = false;
 		createEditorWindowWrapper();
 		editor = getExistingEditorWindow();
+		// Mark not-ready until VideoEditor mounts (window recreate).
+		if (editor && !editor.isDestroyed()) {
+			editor.once("closed", () => {
+				automationEditorReady = false;
+			});
+		}
 	}
 	if (!editor || editor.isDestroyed()) {
 		return null;
 	}
 
-	// Wait for load so automation-editor-command listeners are registered.
+	// Wait for load so the renderer bootstraps.
 	if (editor.webContents.isLoadingMainFrame()) {
 		await new Promise<void>((resolve) => {
 			const done = () => resolve();
@@ -334,9 +383,51 @@ async function ensureEditorWindowForAutomation(): Promise<BrowserWindow | null> 
 		});
 	}
 
-	if (shouldShowAutomationWindow()) {
-		if (editor.isMinimized()) editor.restore();
-		if (!editor.isVisible()) editor.show();
+	// Map the window before waiting on React — fully hidden windows can stall
+	// renderer timers/effects on some Windows GPU drivers.
+	if (editor.isMinimized()) editor.restore();
+	if (!editor.isVisible()) {
+		try {
+			if (typeof editor.showInactive === "function") {
+				editor.showInactive();
+			} else {
+				editor.show();
+			}
+			if (!shouldShowAutomationWindow()) {
+				console.log("[automation-quiet] Editor shown inactive for renderer/GPU work");
+			}
+		} catch {
+			editor.show();
+		}
+	}
+
+	// Wait until VideoEditor mounts and signals ready (fixes open-media race).
+	if (!automationEditorReady) {
+		const start = Date.now();
+		while (!automationEditorReady && Date.now() - start < 20_000) {
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		if (!automationEditorReady) {
+			console.warn(
+				"[automation] Editor window loaded but React editor did not signal ready within 20s",
+			);
+			try {
+				const diag = await editor.webContents.executeJavaScript(`({
+					href: location.href,
+					windowType: new URLSearchParams(location.search).get('windowType'),
+					hasElectronAPI: typeof window.electronAPI,
+					hasOnAutomation: typeof window.electronAPI?.onAutomationEditorCommand,
+					hasReportReady: typeof window.electronAPI?.reportAutomationEditorReady,
+					title: document.title,
+					bodyText: (document.body && document.body.innerText || '').slice(0, 200)
+				})`);
+				console.warn("[automation] editor renderer diagnostic:", JSON.stringify(diag));
+			} catch (diagErr) {
+				console.warn("[automation] editor diagnostic failed:", diagErr);
+			}
+		} else if (!wasReady) {
+			console.log("[automation] Editor React ready");
+		}
 	}
 
 	return editor;
@@ -370,11 +461,17 @@ async function ensureHudForAutomation(): Promise<BrowserWindow | null> {
 }
 
 function getExistingEditorWindow(): BrowserWindow | null {
-	return (
+	if (trackedEditorWindow && !trackedEditorWindow.isDestroyed()) {
+		return trackedEditorWindow;
+	}
+	const found =
 		BrowserWindow.getAllWindows().find(
 			(window) => !window.isDestroyed() && isEditorWindow(window),
-		) ?? null
-	);
+		) ?? null;
+	if (found) {
+		trackEditorWindow(found);
+	}
+	return found;
 }
 
 // Tray Icons (lazily created after app is ready to avoid accessing Electron APIs too early)
@@ -521,8 +618,31 @@ function focusOrCreateMainWindow() {
 	}
 }
 
+/** Explicit ref — URL may not include windowType=editor until navigation finishes. */
+let trackedEditorWindow: BrowserWindow | null = null;
+
 function isEditorWindow(window: BrowserWindow) {
-	return window.webContents.getURL().includes("windowType=editor");
+	if (window.isDestroyed()) return false;
+	if (trackedEditorWindow && window.id === trackedEditorWindow.id) return true;
+	const url = window.webContents.getURL();
+	return (
+		url.includes("windowType=editor") ||
+		url.includes("windowType%3Deditor") ||
+		// Packaged/file loads sometimes put query after hash
+		/[?&]windowType=editor\b/.test(url)
+	);
+}
+
+function trackEditorWindow(window: BrowserWindow | null) {
+	trackedEditorWindow = window && !window.isDestroyed() ? window : null;
+	if (window && !window.isDestroyed()) {
+		window.once("closed", () => {
+			if (trackedEditorWindow?.id === window.id) {
+				trackedEditorWindow = null;
+				automationEditorReady = false;
+			}
+		});
+	}
 }
 
 function sendEditorMenuAction(
@@ -959,6 +1079,7 @@ function createEditorWindowWrapper() {
 
 	isCreatingEditorWindow = true;
 	const previousWindow = mainWindow;
+	// Will be assigned after createEditorWindow below.
 	if (previousWindow && !previousWindow.isDestroyed()) {
 		const closingEditorWindow = isEditorWindow(previousWindow);
 
@@ -979,7 +1100,14 @@ function createEditorWindowWrapper() {
 	}
 	const editorWindow = createEditorWindow();
 	mainWindow = editorWindow;
+	trackEditorWindow(editorWindow);
 	editorHasUnsavedChanges = false;
+
+	editorWindow.webContents.on("console-message", (_e, level, message, line, sourceId) => {
+		if (level >= 2) {
+			console.warn(`[editor-console:${level}] ${message} (${sourceId}:${line})`);
+		}
+	});
 
 	editorWindow.on("closed", () => {
 		if (mainWindow === editorWindow) {

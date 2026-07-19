@@ -608,6 +608,11 @@ interface Window {
 			kind?: "video" | "project" | null;
 			error?: string | null;
 		}) => Promise<{ success: boolean; state?: unknown }>;
+		reportAutomationEditorReady: () => Promise<{ success: boolean; replayed?: number }>;
+		pullAutomationEditorCommands: () => Promise<{
+			success: boolean;
+			commands: Array<Record<string, unknown>>;
+		}>;
 		onRecordingStateChanged: (
 			callback: (state: { recording: boolean; sourceName: string }) => void,
 		) => () => void;

@@ -424,7 +424,12 @@ export function findElectronMainCjsEsmSyntax(source) {
 				});
 				continue;
 			}
-			if (/^[ \t]*export\b/.test(line)) {
+			// Match real ESM export statements, not object keys like `export: exp.phase`.
+			// `\b` after `export` also matches `export:` (word boundary before `:`).
+			if (
+				/^[ \t]*export(\s|$)/.test(line) &&
+				!/^[ \t]*export\s*:/.test(line)
+			) {
 				matches.push({
 					line: index + 1,
 					text: line.trim(),

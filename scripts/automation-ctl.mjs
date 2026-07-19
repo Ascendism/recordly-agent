@@ -29,7 +29,7 @@ function flag(name) {
 	return process.argv.includes(name);
 }
 
-async function request(method, pathName, body, { auth = true } = {}) {
+async function request(method, pathName, body, { auth = true, timeoutMs = 120_000 } = {}) {
 	const headers = { Accept: "application/json" };
 	if (auth && token) headers.Authorization = `Bearer ${token}`;
 	let payload;
@@ -37,16 +37,40 @@ async function request(method, pathName, body, { auth = true } = {}) {
 		headers["Content-Type"] = "application/json";
 		payload = JSON.stringify(body);
 	}
-	const res = await fetch(`${base}${pathName}`, { method, headers, body: payload });
-	const text = await res.text();
-	let json;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		json = JSON.parse(text);
-	} catch {
-		json = text;
+		const res = await fetch(`${base}${pathName}`, {
+			method,
+			headers,
+			body: payload,
+			signal: controller.signal,
+		});
+		const text = await res.text();
+		let json;
+		try {
+			json = JSON.parse(text);
+		} catch {
+			json = text;
+		}
+		console.log(JSON.stringify({ status: res.status, body: json }, null, 2));
+		process.exit(res.ok ? 0 : 1);
+	} catch (err) {
+		console.error(
+			JSON.stringify(
+				{
+					status: 0,
+					error: String(err && err.message ? err.message : err),
+					path: pathName,
+				},
+				null,
+				2,
+			),
+		);
+		process.exit(1);
+	} finally {
+		clearTimeout(timer);
 	}
-	console.log(JSON.stringify({ status: res.status, body: json }, null, 2));
-	process.exit(res.ok ? 0 : 1);
 }
 
 const map = {
@@ -130,15 +154,22 @@ const map = {
 			console.error("Usage: polish --input <in.mp4> --out <out.mp4> [--preset name]");
 			process.exit(2);
 		}
-		return request("POST", "/export/polish", {
-			inputPath,
-			outputPath,
-			presetName: arg("--preset") || undefined,
-			format: arg("--format") || "mp4",
-			quality: arg("--quality") || "high",
-			encodingMode: arg("--encoding") || "balanced",
-			wait: flag("--wait"),
-		});
+		const wait = flag("--wait");
+		// When wait=true the server holds the connection until export finishes.
+		return request(
+			"POST",
+			"/export/polish",
+			{
+				inputPath,
+				outputPath,
+				presetName: arg("--preset") || undefined,
+				format: arg("--format") || "mp4",
+				quality: arg("--quality") || "high",
+				encodingMode: arg("--encoding") || "balanced",
+				wait,
+			},
+			{ timeoutMs: wait ? 15 * 60_000 : 120_000 },
+		);
 	},
 };
 

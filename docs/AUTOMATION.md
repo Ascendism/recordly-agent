@@ -45,11 +45,14 @@ POST /export/polish
   "presetName": "promo-dark",
   "format": "mp4",
   "quality": "high",
-  "wait": true
+  "wait": false
 }
 ```
 
+Prefer `wait: false` and poll `GET /export` (long HTTP waits can hit client timeouts).  
 Also: `POST /media/open` `{ "path": "…" }` then `POST /export/start`.
+
+**Media requirement:** input must be a **valid, browser-decodable** video (e.g. H.264 + AAC with a complete `moov` atom). Incomplete/corrupt captures fail with `preview_not_ready` / “format not supported”.
 
 ## Auth
 

@@ -45,7 +45,8 @@
 		"test:watch": "vitest",
 		"test:automation": "vitest --run electron/automation",
 		"automation:ctl": "node scripts/automation-ctl.mjs",
-		"automation:health": "node scripts/automation-ctl.mjs health"
+		"automation:health": "node scripts/automation-ctl.mjs health",
+		"automation:dogfood": "node scripts/dogfood-automation.mjs"
 	},
 	"dependencies": {
 		"@phosphor-icons/react": "^2.1.10",

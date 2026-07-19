@@ -315,6 +315,19 @@ npx vitest --run electron/automation
 
 Automation unit tests cover config parsing and style mapping without requiring a GUI session.
 
+### Live dogfood (app must be running)
+
+```bash
+# terminal A
+RECORDLY_AUTOMATION=1 RECORDLY_AUTOMATION_QUIET=1 npm run dev
+
+# terminal B — generates a short H.264 test clip if needed is YOUR job;
+# open media MUST be a valid browser-decodable mp4 (incomplete files fail)
+npm run automation:dogfood -- --input .tmp/dogfood-input.mp4 --out .tmp/dogfood-polished.mp4
+```
+
+`scripts/dogfood-automation.mjs` exercises: health, mode, sources, style, media open, polish export, short record start/stop.
+
 ---
 
 ## 9. Attribution
